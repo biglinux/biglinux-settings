@@ -17,15 +17,15 @@ userLanguage="$7"
 
 # Helper function to run a command as the original user
 runAsUser() {
-  # Single quotes around variables are a good security practice
-  su "$originalUser" -c "export DISPLAY='$userDisplay'; export XAUTHORITY='$userXauthority'; export DBUS_SESSION_BUS_ADDRESS='$userDbusAddress'; export LANG='$userLang'; export LC_ALL='$userLang'; export LANGUAGE='$userLanguage'; $1"
+  runuser -u "$originalUser" -- env DISPLAY="$userDisplay" XAUTHORITY="$userXauthority" \
+    DBUS_SESSION_BUS_ADDRESS="$userDbusAddress" LANG="$userLang" LC_ALL="$userLang" \
+    LANGUAGE="$userLanguage" "$@"
 }
 
 # Edits the GRUB configuration; its output feeds the progress dialog.
 updateGrubTask() {
   if [[ "$function" == "enable" ]]; then
     if grep -q "$parameter" "/etc/default/grub"; then
-      # Already enabled, nothing to do. Inform zenity and exit the function gracefully.
       echo $"Already enabled. No changes made."
       exitCode=0
       return
@@ -41,33 +41,34 @@ updateGrubTask() {
     sed -i -E "s/ ?$parameter//g" "/etc/default/grub"
   fi
 
-  # Run update-grub only if changes were made
-  # some systems do not have update-grub and grub-mkconfig in the path, so check the file directly.
+  # update-grub and grub-mkconfig may be missing from PATH, so their files are checked.
   if [[ -e "/usr/bin/update-grub" ]];then
     /usr/bin/update-grub
   elif [[ -e "/usr/sbin/update-grub" ]];then
     /usr/sbin/update-grub
   elif [[ -e "/usr/bin/grub-mkconfig" ]];then
-    /usr/bin/grub-mkconfig
+    /usr/bin/grub-mkconfig -o /boot/grub/grub.cfg
   elif [[ -e "/usr/sbin/grub-mkconfig" ]];then
-    /usr/sbin/grub-mkconfig
+    /usr/sbin/grub-mkconfig -o /boot/grub/grub.cfg
   elif [[ -e "/usr/bin/grub2-mkconfig" ]];then
-    /usr/bin/grub2-mkconfig
+    /usr/bin/grub2-mkconfig -o /boot/grub2/grub.cfg
   elif [[ -e "/usr/sbin/grub2-mkconfig" ]];then
-    /usr/sbin/grub2-mkconfig
+    /usr/sbin/grub2-mkconfig -o /boot/grub2/grub.cfg
   fi
   exitCode=$?
 }
 zenityText=$"Applying, please wait..."
-updateGrubTask > >(runAsUser "zenity --progress --title='grub' --text=\"$zenityText\" --pulsate --auto-close --no-cancel")
+updateGrubTask > >(runAsUser zenity --progress --title=grub --text="$zenityText" --pulsate --auto-close --no-cancel)
+# The progress dialog closes before the result dialog opens.
+wait "$!"
 
-# Shows the final result to the user, also with the correct theme.
+# Shows the result.
 if [[ "$exitCode" -eq 0 ]]; then
   zenityText=$"GRUB updated successfully!\nRestart your computer for it to take effect."
-  runAsUser "zenity --info --text=\"$zenityText\""
+  runAsUser zenity --info --text="$zenityText"
 else
   zenityText=$"An error occurred while updating GRUB."
-  runAsUser "zenity --error --text=\"$zenityText\""
+  runAsUser zenity --error --text="$zenityText"
 fi
 
 # Exits the script with the correct exit code
