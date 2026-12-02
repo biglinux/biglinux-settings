@@ -1,5 +1,6 @@
 #!/bin/bash
+# shellcheck source-path=SCRIPTDIR
 package="biglinux-docker-adguard"
 packageName="adguard"
 port="3030"
-source "$PWD/docker/dockerAppToggle.sh"
+source "${0%/*}/dockerAppToggle.sh"

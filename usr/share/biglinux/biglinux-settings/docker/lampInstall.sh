@@ -1,5 +1,6 @@
 #!/bin/bash
+# shellcheck source-path=SCRIPTDIR
 package="biglinux-docker-lamp"
 packageName="lamp"
 port="8080"
-source "$PWD/docker/dockerAppToggle.sh"
+source "${0%/*}/dockerAppToggle.sh"

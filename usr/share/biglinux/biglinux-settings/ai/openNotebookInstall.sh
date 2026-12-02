@@ -1,5 +1,6 @@
 #!/bin/bash
+# shellcheck source-path=SCRIPTDIR
 package="biglinux-docker-open-notebook"
 packageName="open-notebook"
 port="8502"
-source "$PWD/docker/dockerAppToggle.sh"
+source "${0%/*}/../docker/dockerAppToggle.sh"
