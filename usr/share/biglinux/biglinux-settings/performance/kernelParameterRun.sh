@@ -22,39 +22,97 @@ runAsUser() {
     LANGUAGE="$userLanguage" "$@"
 }
 
-# Edits the GRUB configuration; its output feeds the progress dialog.
-updateGrubTask() {
-  if [[ "$function" == "enable" ]]; then
-    if grep -q "$parameter" "/etc/default/grub"; then
-      echo $"Already enabled. No changes made."
-      exitCode=0
-      return
-    elif grep -q "GRUB_CMDLINE_LINUX_DEFAULT=" "/etc/default/grub"; then
-      # Add the parameter
-      sed -i.bak -E "/^GRUB_CMDLINE_LINUX_DEFAULT=/ s|(['\"])$| $parameter\1|" "/etc/default/grub"
-    elif grep -q "GRUB_CMDLINE_LINUX=" "/etc/default/grub"; then
-      # Add the parameter
-      sed -i.bak -E "/^GRUB_CMDLINE_LINUX=/ s|(['\"])$| $parameter\1|" "/etc/default/grub"
-    fi
-  else
-    # remove the parameter
-    sed -i -E "s/ ?$parameter//g" "/etc/default/grub"
-  fi
+grub=/etc/default/grub
 
-  # update-grub and grub-mkconfig may be missing from PATH, so their files are checked.
-  if [[ -e "/usr/bin/update-grub" ]];then
-    /usr/bin/update-grub
-  elif [[ -e "/usr/sbin/update-grub" ]];then
-    /usr/sbin/update-grub
-  elif [[ -e "/usr/bin/grub-mkconfig" ]];then
-    /usr/bin/grub-mkconfig -o /boot/grub/grub.cfg
-  elif [[ -e "/usr/sbin/grub-mkconfig" ]];then
-    /usr/sbin/grub-mkconfig -o /boot/grub/grub.cfg
-  elif [[ -e "/usr/bin/grub2-mkconfig" ]];then
-    /usr/bin/grub2-mkconfig -o /boot/grub2/grub.cfg
-  elif [[ -e "/usr/sbin/grub2-mkconfig" ]];then
-    /usr/sbin/grub2-mkconfig -o /boot/grub2/grub.cfg
+# Adds or removes the words of $parameter in the quoted command line
+# assignments. The shell keeps the last assignment, so enable writes there;
+# a value it cannot edit safely is left for commandLineIsSet to refuse.
+editCommandLine() {
+  local edited
+  edited=$(mktemp "$grub.XXXXXX") || return 1
+  if ! awk -v mode="$function" -v words="$parameter" '
+    function rewrite(line,   eq, quote, rest, end, count, word, i, out, have) {
+      eq = index(line, "=")
+      quote = substr(line, eq + 1, 1)
+      if (quote != "\"" && quote != "\047") return line
+      rest = substr(line, eq + 2)
+      end = index(rest, quote)
+      if (!end || substr(rest, end - 1, 1) == "\\") return line
+      count = split(substr(rest, 1, end - 1), word)
+      for (i = 1; i <= count; i++) {
+        if (mode == "disable" && word[i] in wanted) continue
+        out = out (out == "" ? "" : " ") word[i]
+        have[word[i]]
+      }
+      if (mode == "enable")
+        for (i = 1; i <= wantedCount; i++)
+          if (!(order[i] in have)) out = out (out == "" ? "" : " ") order[i]
+      return substr(line, 1, eq) quote out quote substr(rest, end + 1)
+    }
+    BEGIN {
+      wantedCount = split(words, order)
+      for (i = 1; i <= wantedCount; i++) wanted[order[i]]
+    }
+    FNR == NR {
+      if ($0 ~ /^[[:space:]]*(export[[:space:]]+)?GRUB_CMDLINE_LINUX_DEFAULT=/) lastDefault = FNR
+      else if ($0 ~ /^[[:space:]]*(export[[:space:]]+)?GRUB_CMDLINE_LINUX=/) lastLinux = FNR
+      next
+    }
+    mode == "disable" && /^[[:space:]]*(export[[:space:]]+)?GRUB_CMDLINE_LINUX(_DEFAULT)?=/ { $0 = rewrite($0) }
+    mode == "enable" && FNR == (lastDefault ? lastDefault : lastLinux) { $0 = rewrite($0) }
+    { print }
+    END {
+      if (mode == "enable" && !lastDefault && !lastLinux)
+        print "GRUB_CMDLINE_LINUX_DEFAULT=\"" words "\""
+    }' "$grub" "$grub" >"$edited" || ! commandLineIsSet "$edited" ||
+    ! chmod --reference="$grub" "$edited" || ! mv -f "$edited" "$grub"; then
+    rm -f "$edited"
+    return 1
   fi
+}
+
+# Whether the command line grub-mkconfig builds from the defaults (or FILE in
+# their place) and their drop-ins holds every word (enable) or none of them
+# (disable).
+commandLineIsSet() {
+  local line word
+  line=" $(
+    for file in "${1:-$grub}" /etc/default/grub.d/*.cfg; do
+      # shellcheck source=/dev/null
+      [[ -e $file ]] && . "$file" >/dev/null 2>&1
+    done
+    printf '%s %s' "${GRUB_CMDLINE_LINUX-}" "${GRUB_CMDLINE_LINUX_DEFAULT-}"
+  ) "
+  for word in $parameter; do
+    if [[ $function == enable && $line != *[[:space:]]"$word"[[:space:]]* ]] ||
+      [[ $function == disable && $line == *[[:space:]]"$word"[[:space:]]* ]]; then
+      return 1
+    fi
+  done
+}
+
+# Edits the GRUB defaults and writes the menu, also when the defaults were
+# already set: an earlier try may have failed after its edit. Its output feeds
+# the progress dialog.
+updateGrubTask() {
+  exitCode=1
+  [[ $function == enable || $function == disable ]] || return
+  # update-grub and grub-mkconfig may be missing from PATH, so their files are checked.
+  local candidate generator=
+  for candidate in /usr/bin/update-grub /usr/sbin/update-grub /usr/bin/grub-mkconfig \
+    /usr/sbin/grub-mkconfig /usr/bin/grub2-mkconfig /usr/sbin/grub2-mkconfig; do
+    if [[ -e $candidate ]]; then
+      generator=$candidate
+      break
+    fi
+  done
+  [[ -n $generator ]] || return
+  commandLineIsSet || editCommandLine || return
+  case $generator in
+  */update-grub) "$generator" ;;
+  */grub2-mkconfig) "$generator" -o /boot/grub2/grub.cfg ;;
+  *) "$generator" -o /boot/grub/grub.cfg ;;
+  esac
   exitCode=$?
 }
 zenityText=$"Applying, please wait..."
